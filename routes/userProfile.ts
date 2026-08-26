@@ -14,11 +14,50 @@ import { challenges } from '../data/datacache'
 import * as security from '../lib/insecurity'
 import { UserModel } from '../models/user'
 import * as utils from '../lib/utils'
+// @ts-expect-error FIXME due to non-existing type definitions for notevil
+import { eval as safeEval } from 'notevil'
 
 const entities = new Entities()
 
 function favicon () {
   return utils.extractFilename(config.get('application.favicon'))
+}
+
+function isSafeExpression (code: string): boolean {
+  // 1. Strip string literals safely
+  const stringRegex = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/g
+  const skeleton = code.replace(stringRegex, '').trim()
+
+  // 2. Check for blocked dangerous keywords/words anywhere in the skeleton
+  const blockedWords = [
+    'global', 'process', 'require', 'eval', 'Function', 'constructor',
+    'prototype', '__proto__', 'globalThis', 'module', 'exports',
+    'window', 'document', 'setTimeout', 'setInterval', 'setImmediate'
+  ]
+  for (const word of blockedWords) {
+    const wordRegex = new RegExp(`\\b${word}\\b`, 'i')
+    if (wordRegex.test(skeleton)) {
+      return false
+    }
+  }
+
+  // 3. Forbid member access (dot, brackets) in the skeleton
+  if (skeleton.includes('.') || skeleton.includes('[') || skeleton.includes(']')) {
+    return false
+  }
+
+  // 4. Forbid function calls (identifier followed by open parenthesis)
+  if (/[a-zA-Z_\$][a-zA-Z0-9_\$]*\s*\(/.test(skeleton)) {
+    return false
+  }
+
+  // 5. Make sure the skeleton only contains allowed characters:
+  // a-z, A-Z, 0-9, _, $, +, -, *, /, %, (, ), space, !, ?, :
+  if (/[^a-zA-Z0-9_\$\s+\-*\/%()!?:]/.test(skeleton)) {
+    return false
+  }
+
+  return true
 }
 
 export function getUserProfile () {
@@ -58,12 +97,15 @@ export function getUserProfile () {
         if (!code) {
           throw new Error('Username is null')
         }
-        username = eval(code) // eslint-disable-line no-eval
+        if (!isSafeExpression(code)) {
+          throw new Error('Unsafe expression')
+        }
+        username = safeEval(code)
       } catch (err) {
-        username = '\\' + username
+        username = '\\\\' + username
       }
     } else {
-      username = '\\' + username
+      username = '\\\\' + username
     }
 
     const themeKey = config.get<string>('application.theme') as keyof typeof themes
